@@ -85,7 +85,8 @@ export type BatchInput = {
 };
 
 export function createBatch(householdId: string, input: BatchInput) {
-  const location = db.select().from(schema.locations).where(eq(schema.locations.id, input.locationId)).get();
+  const location = db.select().from(schema.locations).where(and(eq(schema.locations.householdId, householdId), eq(schema.locations.id, input.locationId))).get();
+  if (!location) throw new Error("Storage location not found");
   const ingredientId = resolveIngredient(householdId, input.name, input.category, input.locationId, input.unit);
   const est = estimateForBatch({
     ingredientName: input.name, locationName: location?.name || "", state: input.state,
@@ -120,7 +121,8 @@ export function updateBatch(householdId: string, batchId: string, input: Partial
   const existing = getBatch(householdId, batchId);
   if (!existing) throw new Error("Not found");
   const locationId = input.locationId || existing.batch.locationId;
-  const location = db.select().from(schema.locations).where(eq(schema.locations.id, locationId)).get();
+  const location = db.select().from(schema.locations).where(and(eq(schema.locations.householdId, householdId), eq(schema.locations.id, locationId))).get();
+  if (!location) throw new Error("Storage location not found");
   const name = input.name ?? existing.ingredient.name;
   const state = input.state ?? existing.batch.state;
   const purchaseDate = input.purchaseDate !== undefined ? input.purchaseDate : existing.batch.purchaseDate;
@@ -839,39 +841,48 @@ export function importHouseholdData(householdId: string, payload: { data?: Recor
   const d = payload?.data;
   if (!d || typeof d !== "object") throw new Error("Invalid export file");
   const get = <T>(k: string) => (Array.isArray(d[k]) ? (d[k] as T[]) : []);
-
-  // clear dependent data first (children before parents)
   const recipeIds = db.select({ id: schema.recipes.id }).from(schema.recipes).where(eq(schema.recipes.householdId, householdId)).all().map((r) => r.id);
-  for (const rid of recipeIds) db.delete(schema.recipeIngredients).where(eq(schema.recipeIngredients.recipeId, rid)).run();
-  db.delete(schema.batchEvents).where(eq(schema.batchEvents.householdId, householdId)).run();
-  db.delete(schema.inventoryTransactions).where(eq(schema.inventoryTransactions.householdId, householdId)).run();
-  db.delete(schema.groceryItems).where(eq(schema.groceryItems.householdId, householdId)).run();
-  db.delete(schema.purchases).where(eq(schema.purchases.householdId, householdId)).run();
-  db.delete(schema.reminders).where(eq(schema.reminders.householdId, householdId)).run();
-  db.delete(schema.mealPlanItems).where(eq(schema.mealPlanItems.householdId, householdId)).run();
-  db.delete(schema.inventoryBatches).where(eq(schema.inventoryBatches.householdId, householdId)).run();
-  db.delete(schema.recipes).where(eq(schema.recipes.householdId, householdId)).run();
-  db.delete(schema.groceryLists).where(eq(schema.groceryLists.householdId, householdId)).run();
-  db.delete(schema.ingredients).where(eq(schema.ingredients.householdId, householdId)).run();
-  db.delete(schema.supermarkets).where(eq(schema.supermarkets.householdId, householdId)).run();
-  db.delete(schema.preferences).where(eq(schema.preferences.householdId, householdId)).run();
-  db.delete(schema.locations).where(eq(schema.locations.householdId, householdId)).run();
 
-  const insert = (table: Parameters<typeof db.insert>[0], rows: unknown[]) => { for (const r of rows) { try { db.insert(table).values({ ...(r as object), householdId } as never).run(); } catch { /* skip bad row */ } } };
-  insert(schema.locations, get("locations"));
-  insert(schema.ingredients, get("ingredients"));
-  insert(schema.supermarkets, get("supermarkets"));
-  insert(schema.groceryLists, get("groceryLists"));
-  insert(schema.groceryItems, get("groceryItems"));
-  insert(schema.inventoryBatches, get("inventoryBatches"));
-  insert(schema.batchEvents, get("batchEvents"));
-  insert(schema.inventoryTransactions, get("inventoryTransactions"));
-  insert(schema.purchases, get("purchases"));
-  insert(schema.reminders, get("reminders"));
-  insert(schema.preferences, get("preferences"));
-  insert(schema.recipes, get("recipes"));
-  for (const ri of get<Record<string, unknown>>("recipeIngredients")) {
-    try { db.insert(schema.recipeIngredients).values(ri as never).run(); } catch { /* skip */ }
-  }
-  insert(schema.mealPlanItems, get("mealPlanItems"));
+  // All-or-nothing: the whole replace runs in one SQLite transaction. If any row
+  // fails to insert, everything is rolled back and the existing data is kept.
+  db.transaction((tx) => {
+    for (const rid of recipeIds) tx.delete(schema.recipeIngredients).where(eq(schema.recipeIngredients.recipeId, rid)).run();
+    tx.delete(schema.batchEvents).where(eq(schema.batchEvents.householdId, householdId)).run();
+    tx.delete(schema.inventoryTransactions).where(eq(schema.inventoryTransactions.householdId, householdId)).run();
+    tx.delete(schema.groceryItems).where(eq(schema.groceryItems.householdId, householdId)).run();
+    tx.delete(schema.purchases).where(eq(schema.purchases.householdId, householdId)).run();
+    tx.delete(schema.reminders).where(eq(schema.reminders.householdId, householdId)).run();
+    tx.delete(schema.mealPlanItems).where(eq(schema.mealPlanItems.householdId, householdId)).run();
+    tx.delete(schema.inventoryBatches).where(eq(schema.inventoryBatches.householdId, householdId)).run();
+    tx.delete(schema.recipes).where(eq(schema.recipes.householdId, householdId)).run();
+    tx.delete(schema.groceryLists).where(eq(schema.groceryLists.householdId, householdId)).run();
+    tx.delete(schema.ingredients).where(eq(schema.ingredients.householdId, householdId)).run();
+    tx.delete(schema.supermarkets).where(eq(schema.supermarkets.householdId, householdId)).run();
+    tx.delete(schema.preferences).where(eq(schema.preferences.householdId, householdId)).run();
+    tx.delete(schema.locations).where(eq(schema.locations.householdId, householdId)).run();
+
+    const insert = (label: string, table: Parameters<typeof db.insert>[0], rows: unknown[], scoped = true) => {
+      rows.forEach((r, i) => {
+        try {
+          tx.insert(table).values((scoped ? { ...(r as object), householdId } : r) as never).run();
+        } catch (e) {
+          throw new Error(`Import failed at ${label} row ${i + 1}: ${e instanceof Error ? e.message : "invalid row"}. Nothing was changed.`);
+        }
+      });
+    };
+    insert("locations", schema.locations, get("locations"));
+    insert("ingredients", schema.ingredients, get("ingredients"));
+    insert("supermarkets", schema.supermarkets, get("supermarkets"));
+    insert("groceryLists", schema.groceryLists, get("groceryLists"));
+    insert("groceryItems", schema.groceryItems, get("groceryItems"));
+    insert("inventoryBatches", schema.inventoryBatches, get("inventoryBatches"));
+    insert("batchEvents", schema.batchEvents, get("batchEvents"));
+    insert("inventoryTransactions", schema.inventoryTransactions, get("inventoryTransactions"));
+    insert("purchases", schema.purchases, get("purchases"));
+    insert("reminders", schema.reminders, get("reminders"));
+    insert("preferences", schema.preferences, get("preferences"));
+    insert("recipes", schema.recipes, get("recipes"));
+    insert("recipeIngredients", schema.recipeIngredients, get("recipeIngredients"), false);
+    insert("mealPlanItems", schema.mealPlanItems, get("mealPlanItems"));
+  });
 }

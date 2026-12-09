@@ -1,11 +1,12 @@
 import { NextResponse } from "next/server";
 import { ensureReady, getHouseholdId, createGroceryList } from "@/lib/db/queries";
+import { route, readJson } from "@/lib/api";
+import { groceryListSchema } from "@/lib/validation";
 
-export async function POST(req: Request) {
+export const POST = route(async (req: Request) => {
   await ensureReady();
   const hid = getHouseholdId();
-  const body = await req.json();
-  if (!body.name?.trim()) return NextResponse.json({ error: "Name required" }, { status: 400 });
+  const body = await readJson(req, groceryListSchema);
   const id = createGroceryList(hid, body.name, body.supermarketId);
   return NextResponse.json({ id });
-}
+});
