@@ -1,0 +1,10 @@
+services:
+  kitchenos:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      - KITCHENOS_PIN=${KITCHENOS_PIN:-}
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped

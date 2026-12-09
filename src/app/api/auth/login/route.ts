@@ -1,0 +1,11 @@
+import { NextResponse } from "next/server";
+
+export async function POST(req: Request) {
+  const pin = process.env.KITCHENOS_PIN;
+  if (!pin) return NextResponse.json({ ok: true });
+  const body = await req.json().catch(() => ({} as { pin?: string }));
+  if (String(body.pin || "") !== pin) return NextResponse.json({ error: "Wrong PIN" }, { status: 401 });
+  const res = NextResponse.json({ ok: true });
+  res.cookies.set("kos_auth", pin, { httpOnly: true, sameSite: "lax", path: "/", maxAge: 60 * 60 * 24 * 30 });
+  return res;
+}
