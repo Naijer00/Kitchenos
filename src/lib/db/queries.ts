@@ -260,16 +260,31 @@ export function getDashboardData(householdId: string) {
   const recent = [...enriched].sort((a,b)=> (b.batch.createdAt > a.batch.createdAt ? 1 : -1)).slice(0,6);
   const grocery = getGrocerySummary(householdId);
   const reminders = getReminderSummary(householdId);
-  const groceryItems = listGroceryItems(householdId, grocery.list.id).filter((i) => !i.checked).slice(0, 3);
-  const recipes = listRecipes(householdId).slice(0, 2).map((r) => {
-    const recipe = getRecipe(householdId, r.id);
-    const ings = recipe?.ingredients ?? [];
-    const invNames = new Set(enriched.map((e) => e.ingredient.name.trim().toLowerCase()));
-    const missing = ings.filter((i) => !invNames.has(i.name.trim().toLowerCase())).length;
-    return { id: r.id, name: r.title, image: null as string | null, missing, total: ings.length };
-  });
+  // Grocery preview: what is on the list, with the stock level of the matching
+  // inventory item (Empty / Running low) when we know it.
+  const stockByName = new Map<string, string>();
+  for (const e of enriched) {
+    const key = normalizeName(e.ingredient.name);
+    const prev = stockByName.get(key);
+    // keep the "most stocked" batch: if any batch is full, the item is not low
+    const rank = (s?: string) => ["empty", "low", "half", "full"].indexOf(s ?? "");
+    if (!prev || rank(e.batch.stockLevel) > rank(prev)) stockByName.set(key, e.batch.stockLevel);
+  }
+  const openItems = listGroceryItems(householdId, grocery.list.id).filter((i) => !i.checked);
+  const groceryItems = openItems.slice(0, 5).map((i) => ({
+    id: i.id, name: i.name, quantity: i.quantity, unit: i.unit,
+    stockLevel: stockByName.get(normalizeName(i.name)) ?? null,
+  }));
+  // When the list is empty, suggest the low/empty items so the card is still useful.
+  const grocerySuggestions = openItems.length > 0 ? [] : getGrocerySuggestions(householdId, grocery.list.id).slice(0, 5);
 
-  return { enriched, totalsByLocation, lowOrEmpty, expiring, recent, totalCount: enriched.length, locations, grocery, reminders, groceryItems, recipes };
+  // "What can I cook today?": the best two matches, fewest missing ingredients first.
+  const recipes = getRecipeMatches(householdId)
+    .sort((a, b) => a.missingCount - b.missingCount || Number(b.usesExpiring) - Number(a.usesExpiring) || b.matchScore - a.matchScore)
+    .slice(0, 2)
+    .map((r) => ({ id: r.id, name: r.title, missing: r.missingCount, missingNames: r.missing, usesExpiring: r.usesExpiring }));
+
+  return { enriched, totalsByLocation, lowOrEmpty, expiring, recent, totalCount: enriched.length, locations, grocery, reminders, groceryItems, grocerySuggestions, recipes };
 }
 
 // ---------------------------------------------------------------------------
