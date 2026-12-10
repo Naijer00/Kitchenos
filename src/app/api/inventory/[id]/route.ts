@@ -1,15 +1,17 @@
 import { NextResponse } from "next/server";
 import { ensureReady, getHouseholdId, getBatch, updateBatch, updateStockLevel, deleteBatch } from "@/lib/db/queries";
 import { computeFreshness, daysSince } from "@/lib/shelf-life/engine";
+import { route, readJson, notFound, badRequest } from "@/lib/api";
+import { batchUpdateSchema, removalReasonSchema } from "@/lib/validation";
 
 type Ctx = { params: Promise<{ id: string }> };
 
-export async function GET(_: Request, ctx: Ctx) {
+export const GET = route(async (_: Request, ctx: Ctx) => {
   await ensureReady();
   const { id } = await ctx.params;
   const hid = getHouseholdId();
   const row = getBatch(hid, id);
-  if (!row) return NextResponse.json({ error: "Not found" }, { status: 404 });
+  if (!row) throw notFound();
   const today = new Date();
   return NextResponse.json({
     ...row,
@@ -22,27 +24,29 @@ export async function GET(_: Request, ctx: Ctx) {
     }, today),
     daysSincePurchase: daysSince(row.batch.purchaseDate, today),
   });
-}
+});
 
-export async function PATCH(req: Request, ctx: Ctx) {
+export const PATCH = route(async (req: Request, ctx: Ctx) => {
   await ensureReady();
   const { id } = await ctx.params;
   const hid = getHouseholdId();
-  const body = await req.json();
-  if (body.stockLevelOnly) {
+  const { stockLevelOnly, ...body } = await readJson(req, batchUpdateSchema);
+  if (stockLevelOnly && body.stockLevel) {
     updateStockLevel(hid, id, body.stockLevel);
   } else {
     updateBatch(hid, id, body);
   }
   return NextResponse.json({ ok: true });
-}
+});
 
-export async function DELETE(req: Request, ctx: Ctx) {
+export const DELETE = route(async (req: Request, ctx: Ctx) => {
   await ensureReady();
   const { id } = await ctx.params;
   const hid = getHouseholdId();
   const url = new URL(req.url);
-  const reason = url.searchParams.get("reason") || undefined;
-  deleteBatch(hid, id, reason);
+  const parsed = removalReasonSchema.safeParse(url.searchParams.get("reason") || undefined);
+  if (!parsed.success) throw badRequest("reason must be consumed, discarded, expired or correction");
+  if (!getBatch(hid, id)) throw notFound();
+  deleteBatch(hid, id, parsed.data);
   return NextResponse.json({ ok: true });
-}
+});

@@ -1,158 +1,160 @@
 import Link from "next/link";
-import Image from "next/image";
 import { ensureReady, getHouseholdId, getDashboardData } from "@/lib/db/queries";
-import { Refrigerator, Archive, Snowflake, Clock, ArrowRight, ShoppingCart, Circle } from "lucide-react";
+import { Mic, Refrigerator, Archive, Snowflake, Clock, ArrowRight, Soup, Salad, EggFried, Banana, Wheat, CookingPot, Sandwich, Croissant, Carrot, Pizza, type LucideIcon } from "lucide-react";
 
 export const dynamic = "force-dynamic";
 
-const cardStyles: Record<string, { bg: string; icon: typeof Refrigerator }> = {
-  refrigerator: { bg: "bg-[var(--fridge)]", icon: Refrigerator },
-  pantry: { bg: "bg-[var(--pantry)]", icon: Archive },
-  freezer: { bg: "bg-[var(--freezer)]", icon: Snowflake },
-};
-
-const recipeImages = [
-  "https://images.unsplash.com/photo-1585937421612-70a008356fbe?auto=format&fit=crop&w=1200&q=80",
-  "https://images.unsplash.com/photo-1512058564366-18510be2db19?auto=format&fit=crop&w=1200&q=80",
-  "https://images.unsplash.com/photo-1547592180-85f173990554?auto=format&fit=crop&w=1200&q=80",
-  "https://images.unsplash.com/photo-1473093295043-cdd812d0e601?auto=format&fit=crop&w=1200&q=80",
+const TILES: { key: string; title: string; icon: LucideIcon; bg: string; href: string }[] = [
+  { key: "refrigerator", title: "Refrigerator", icon: Refrigerator, bg: "bg-[var(--fridge)]", href: "/inventory" },
+  { key: "pantry", title: "Pantry", icon: Archive, bg: "bg-[var(--pantry)]", href: "/inventory" },
+  { key: "freezer", title: "Freezer", icon: Snowflake, bg: "bg-[var(--freezer)]", href: "/inventory" },
+  { key: "use_soon", title: "Use soon", icon: Clock, bg: "bg-[var(--expiring)]", href: "/expiration" },
 ];
+
+// Recipes have no photos yet, so each card gets a warm illustrated tile picked from its name.
+const ART: { match: RegExp; icon: LucideIcon; bg: string }[] = [
+  { match: /curry|soup|stew|chili|dal|broth/i, icon: Soup, bg: "from-[#E9D9B8] to-[#D9B98A]" },
+  { match: /salad|bowl|greens/i, icon: Salad, bg: "from-[#DCE7D5] to-[#B9CFAE]" },
+  { match: /egg|scramble|omelet|frittata|tofu/i, icon: EggFried, bg: "from-[#F1E6C6] to-[#E2CC8F]" },
+  { match: /banana|yogurt|smoothie|fruit|oat/i, icon: Banana, bg: "from-[#F3E9CC] to-[#E5D29A]" },
+  { match: /rice|stir|fry|noodle|pasta|seitan/i, icon: Wheat, bg: "from-[#EADBC8] to-[#D3B996]" },
+  { match: /sandwich|toast|wrap/i, icon: Sandwich, bg: "from-[#EDE0CC] to-[#D8C3A0]" },
+  { match: /bread|bake|croissant|cake/i, icon: Croissant, bg: "from-[#EFDDC5] to-[#DDBE94]" },
+  { match: /carrot|veg|roast/i, icon: Carrot, bg: "from-[#F1DCCB] to-[#E2B896]" },
+  { match: /pizza/i, icon: Pizza, bg: "from-[#F0D9CC] to-[#DDB29C]" },
+];
+const DEFAULT_ART = { icon: CookingPot, bg: "from-[#E3E9DF] to-[#C7D3C1]" };
+
+function RecipeArt({ name }: { name: string }) {
+  const art = ART.find((a) => a.match.test(name)) ?? DEFAULT_ART;
+  const Icon = art.icon;
+  return (
+    <div className={`relative aspect-[5/3] max-h-[280px] w-full rounded-[22px] bg-gradient-to-br ${art.bg} dark:opacity-80 flex items-center justify-center overflow-hidden`}>
+      <div className="absolute -right-8 -bottom-10 w-48 h-48 rounded-full bg-white/20" />
+      <div className="absolute -left-6 -top-8 w-32 h-32 rounded-full bg-white/15" />
+      <Icon size={84} strokeWidth={1.1} className="relative text-[#3D4A3F]/70" aria-hidden />
+    </div>
+  );
+}
+
+const STOCK_LABEL: Record<string, string> = { empty: "Empty", low: "Running low", half: "Half full", full: "In stock" };
 
 export default async function DashboardPage() {
   await ensureReady();
-  const hid = getHouseholdId();
-  const data = getDashboardData(hid);
+  const data = getDashboardData(getHouseholdId());
 
   const byName = new Map(data.totalsByLocation.map((t) => [t.location.name.toLowerCase(), t.count]));
-  const overview = [
-    { key: "refrigerator", title: "Refrigerator", value: byName.get("refrigerator") ?? 0, href: "/inventory" },
-    { key: "pantry", title: "Pantry", value: byName.get("pantry") ?? 0, href: "/inventory" },
-    { key: "freezer", title: "Freezer", value: byName.get("freezer") ?? 0, href: "/inventory" },
-    { key: "use_soon", title: "Use soon", value: data.expiring.length, href: "/expiration" },
-  ];
+  const counts: Record<string, number> = {
+    refrigerator: byName.get("refrigerator") ?? 0,
+    pantry: byName.get("pantry") ?? 0,
+    freezer: byName.get("freezer") ?? 0,
+    use_soon: data.expiring.length,
+  };
+  const items = (n: number) => `${n} ${n === 1 ? "item" : "items"}`;
+
+  const groceryRows = data.groceryItems.length > 0
+    ? data.groceryItems.map((i) => ({ id: i.id, name: i.name, status: i.stockLevel ? STOCK_LABEL[i.stockLevel] ?? "" : `${i.quantity} ${i.unit}` }))
+    : data.grocerySuggestions.map((s) => ({ id: s.ingredientId, name: s.name, status: STOCK_LABEL[s.stockLevel] ?? "" }));
+  const showingSuggestions = data.groceryItems.length === 0 && groceryRows.length > 0;
 
   return (
-    <div className="space-y-8">
-      <div>
-        <h1 className="page-title">Your kitchen at a glance</h1>
-        <p className="page-sub">A calm overview of what you have, what to cook, and what to pick up next.</p>
-      </div>
-
-      <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        {overview.map((item) => {
-          const style = cardStyles[item.key];
-          const Icon = item.key === "use_soon" ? Clock : style.icon;
-          const bg = item.key === "use_soon" ? "bg-[var(--expiring)]" : style.bg;
-          return (
-            <Link key={item.key} href={item.href} className={`rounded-[20px] border border-[rgba(52,75,59,0.06)] p-5 min-h-[168px] flex flex-col justify-between transition-transform hover:-translate-y-[1px] ${bg}`}>
-              <div className="flex items-start justify-between gap-4">
-                <div className="text-[15px] font-medium text-[#5F665F]">{item.title}</div>
-                <div className="w-11 h-11 rounded-2xl bg-white/55 text-[#41694E] flex items-center justify-center">
-                  <Icon size={22} strokeWidth={1.7} />
+    <div className="space-y-9">
+      <section>
+        <div className="flex flex-wrap items-end justify-between gap-3 mb-5">
+          <h1 className="text-[30px] md:text-[40px] font-semibold tracking-[-0.02em] leading-tight text-[var(--fg)]">Your kitchen at a glance</h1>
+          <Link href="/add" className="btn btn-primary min-h-[48px] px-5 text-[15px]"><Mic size={18} /> Add what I bought</Link>
+        </div>
+        <div className="grid grid-cols-2 2xl:grid-cols-4 gap-3 sm:gap-4">
+          {TILES.map((t) => {
+            const Icon = t.icon;
+            return (
+              <Link key={t.key} href={t.href}
+                className={`${t.bg} rounded-[22px] px-4 py-4 sm:px-5 sm:py-5 min-h-[130px] sm:min-h-[150px] flex flex-col justify-between transition-transform hover:-translate-y-[1px] active:translate-y-0`}>
+                <Icon size={30} strokeWidth={1.5} className="text-[var(--sage-dark)]" aria-hidden />
+                <div>
+                  <div className="text-[17px] text-[var(--fg)]/80 mt-3">{t.title}</div>
+                  <div className="text-[26px] sm:text-[36px] md:text-[42px] font-semibold tracking-[-0.02em] leading-none mt-1.5 text-[var(--fg)]">{items(counts[t.key])}</div>
                 </div>
-              </div>
-              <div>
-                <div className="text-[40px] leading-none font-semibold tracking-[-0.02em] text-[#344B3B]">{item.value}</div>
-                <div className="mt-2 text-[14px] text-[#6F726D]">{item.value === 1 ? "item" : "items"}</div>
-              </div>
-            </Link>
-          );
-        })}
+              </Link>
+            );
+          })}
+        </div>
       </section>
 
-      <div className="grid grid-cols-1 xl:grid-cols-[1.65fr_1fr] gap-6">
-        <section className="card p-6 md:p-7">
-          <div className="flex items-end justify-between gap-4 mb-5">
-            <div>
-              <h2 className="section-title">What can I cook today?</h2>
-              <p className="section-sub">Recipes based on what is already in your kitchen.</p>
-            </div>
-            <Link href="/recipes" className="text-sm font-medium text-[#41694E] flex items-center gap-1.5 shrink-0">See recipes <ArrowRight size={15}/></Link>
+      <section>
+        <div className="flex items-end justify-between gap-4 mb-5">
+          <h2 className="text-[26px] md:text-[34px] font-semibold tracking-[-0.02em] leading-tight text-[var(--fg)]">What can I cook today?</h2>
+          <Link href="/recipes" className="text-[15px] font-medium text-[var(--sage)] flex items-center gap-1.5 shrink-0 pb-1">All recipes <ArrowRight size={16} /></Link>
+        </div>
+        {data.recipes.length === 0 ? (
+          <div className="rounded-[22px] bg-[var(--bg-muted)] p-8 text-center">
+            <p className="font-medium text-[var(--fg)]">No recipes yet</p>
+            <p className="text-sm mt-1 text-[var(--fg-muted)]">Add recipes to see what you can cook from your inventory.</p>
+            <Link href="/recipes" className="btn mt-4">Add a recipe</Link>
           </div>
-          {data.recipes.length === 0 ? (
-            <div className="rounded-2xl bg-[var(--bg-muted)] p-8 text-center text-[var(--fg-muted)]">
-              <p className="font-medium text-[#344B3B]">No recipes yet</p>
-              <p className="text-sm mt-1">Add recipes to see what you can cook from your inventory.</p>
-              <Link href="/recipes" className="btn mt-4">Add a recipe</Link>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {data.recipes.map((r, idx) => {
-                const img = r.image || recipeImages[idx % recipeImages.length];
-                const available = r.missing === 0;
-                return (
-                  <Link key={r.id} href={`/recipes/${r.id}`} className="group rounded-[20px] border border-[var(--border)] bg-white overflow-hidden hover:border-[#D4D8D1] transition-colors">
-                    <div className="relative aspect-[4/3] bg-[#ECEAE5]">
-                      <Image src={img} alt={r.name} fill className="object-cover" sizes="(max-width: 768px) 100vw, 40vw" />
-                    </div>
-                    <div className="p-4">
-                      <div className="text-[20px] font-semibold tracking-[-0.01em] text-[#344B3B]">{r.name}</div>
-                      <div className="mt-2 flex items-center gap-2 text-[14px]">
-                        <span className={`inline-block w-2 h-2 rounded-full ${available ? "bg-[#47754D]" : "bg-[#9B7437]"}`} />
-                        <span className={available ? "text-[#47754D]" : "text-[#9B7437]"}>
-                          {available ? "All ingredients available" : `${r.missing} ingredient${r.missing === 1 ? "" : "s"} missing`}
-                        </span>
-                      </div>
-                    </div>
-                  </Link>
-                );
-              })}
-            </div>
-          )}
-        </section>
-
-        <section className="card p-6 md:p-7 flex flex-col">
-          <div className="flex items-start justify-between gap-4 mb-5">
-            <div>
-              <h2 className="section-title">Upcoming grocery trip</h2>
-              <p className="section-sub">{data.grocery.unchecked} item{data.grocery.unchecked === 1 ? "" : "s"} to pick up</p>
-            </div>
-            <Link href="/grocery" className="w-10 h-10 rounded-xl bg-[#F3F2EE] text-[#41694E] flex items-center justify-center shrink-0" aria-label="Open groceries">
-              <ShoppingCart size={18} />
-            </Link>
-          </div>
-
-          {data.groceryItems.length === 0 ? (
-            <div className="rounded-2xl bg-[var(--bg-muted)] p-6 text-center text-[var(--fg-muted)] flex-1 flex flex-col items-center justify-center">
-              <p className="font-medium text-[#344B3B]">Your list is clear</p>
-              <p className="text-sm mt-1">Low or empty items will be easy to add from inventory.</p>
-              <Link href="/grocery" className="btn mt-4">Open groceries</Link>
-            </div>
-          ) : (
-            <div className="space-y-3 flex-1">
-              {data.groceryItems.map((item) => {
-                const status = (item.notes || "").toLowerCase().includes("empty") ? "Empty" : (item.notes || "").toLowerCase().includes("low") ? "Running low" : (item.priority === "high" ? "Running low" : "Needed");
-                return (
-                  <div key={item.id} className="flex items-center gap-3 py-3 border-b border-[var(--border)] last:border-0">
-                    <div className="w-6 h-6 rounded-full border border-[#CFCBC2] bg-white flex items-center justify-center text-transparent shrink-0">
-                      <Circle size={10} />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="text-[15px] font-medium text-[#344B3B] truncate">{item.name}</div>
-                      <div className="text-[13px] text-[#777970] mt-0.5">{status}</div>
-                    </div>
-                    <div className="text-[13px] text-[#777970]">{item.quantity} {item.unit}</div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+            {data.recipes.map((r) => {
+              const ready = r.missing === 0;
+              return (
+                <Link key={r.id} href="/recipes" className="group block">
+                  <div className="transition-transform group-hover:-translate-y-[1px]"><RecipeArt name={r.name} /></div>
+                  <div className="mt-3 text-[20px] text-[var(--fg)]">{r.name}</div>
+                  <div className={`mt-0.5 text-[17px] ${ready ? "text-[var(--sage)]" : "text-[var(--warn-text)]"}`}
+                    title={ready ? undefined : `Missing: ${r.missingNames.join(", ")}`}>
+                    {ready ? "All ingredients available" : `${r.missing} ingredient${r.missing === 1 ? "" : "s"} missing`}
                   </div>
-                );
-              })}
-            </div>
-          )}
-
-          <div className="mt-6 pt-5 border-t border-[var(--border)] flex items-end justify-between gap-4">
-            <div>
-              <div className="text-[13px] text-[#777970]">Estimated total</div>
-              <div className="text-[28px] font-semibold tracking-[-0.01em] text-[#344B3B] mt-1">€{data.grocery.estimatedTotal.toFixed(2)}</div>
-            </div>
-            <Link href="/grocery" className="btn btn-primary">Open list</Link>
+                </Link>
+              );
+            })}
           </div>
-        </section>
-      </div>
+        )}
+      </section>
 
-      <div className="flex flex-wrap gap-x-6 gap-y-2 text-sm text-[#777970] pt-1">
-        <Link href="/inventory?add=1" className="hover:text-[#344B3B]">Add ingredient</Link>
-        <Link href="/inventory" className="hover:text-[#344B3B]">Update inventory</Link>
-        <Link href="/reminders" className="hover:text-[#344B3B]">Reminders ({data.reminders.unread})</Link>
-        <Link href="/purchases" className="hover:text-[#344B3B]">Purchase history</Link>
+      <section className="rounded-[22px] bg-[var(--bg-card)] border border-[var(--border)] px-5 md:px-6 pt-5 pb-5">
+        <div className="flex items-start justify-between gap-4 pb-5 border-b border-[var(--border)]">
+          <div>
+            <h2 className="text-[20px] md:text-[22px] font-semibold text-[var(--fg)]">Upcoming grocery trip</h2>
+            {showingSuggestions && <p className="text-[14px] text-[var(--fg-muted)] mt-1">Your list is empty. These are running low:</p>}
+          </div>
+          <Link href="/grocery" className="text-[17px] text-[var(--fg-muted)] hover:text-[var(--fg)] shrink-0">
+            {items(data.groceryItems.length > 0 ? data.grocery.unchecked : groceryRows.length)}
+          </Link>
+        </div>
+
+        {groceryRows.length === 0 ? (
+          <div className="py-8 text-center">
+            <p className="font-medium text-[var(--fg)]">Nothing to buy right now</p>
+            <p className="text-sm mt-1 text-[var(--fg-muted)]">Items you mark as running low or empty will show up here.</p>
+          </div>
+        ) : (
+          <ul className="py-3">
+            {groceryRows.map((row) => (
+              <li key={row.id}>
+                <Link href="/grocery" className="flex items-center gap-4 py-3 min-h-[52px] rounded-xl hover:bg-[var(--bg-muted)] -mx-2 px-2">
+                  <span className="w-[20px] h-[20px] rounded-[5px] border-[1.5px] border-[var(--fg)]/70 shrink-0" aria-hidden />
+                  <span className="flex-1 min-w-0 truncate text-[18px] text-[var(--fg)]">{row.name}</span>
+                  <span className="text-[17px] text-[var(--fg-muted)] shrink-0">{row.status}</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        <div className="pt-5 border-t border-[var(--border)] flex items-center justify-between gap-4">
+          <div className="text-[16px] sm:text-[18px] text-[var(--fg)]">Estimated total</div>
+          <div className="flex items-center gap-4">
+            <div className="text-[24px] font-semibold text-[var(--fg)]">€{data.grocery.estimatedTotal.toFixed(2)}</div>
+            <Link href="/grocery" className="btn btn-primary whitespace-nowrap">Open list</Link>
+          </div>
+        </div>
+      </section>
+
+      <div className="flex flex-wrap gap-x-6 gap-y-2 text-[15px] text-[var(--fg-muted)]">
+        <Link href="/inventory?add=1" className="hover:text-[var(--fg)]">Add ingredient</Link>
+        <Link href="/inventory" className="hover:text-[var(--fg)]">Update inventory</Link>
+        <Link href="/reminders" className="hover:text-[var(--fg)]">Reminders ({data.reminders.unread})</Link>
+        <Link href="/purchases" className="hover:text-[var(--fg)]">Purchase history</Link>
       </div>
     </div>
   );

@@ -1,9 +1,11 @@
 import { db, schema } from "./index";
 import { eq, and, desc, asc, sql, isNull, inArray, gte, lte } from "drizzle-orm";
 import { ensureSeed } from "./seed";
-import { estimateForBatch, computeFreshness, daysSince } from "../shelf-life/engine";
+import { estimateForBatch, computeFreshness, daysSince, daysLeftOn, thawedEstimate } from "../shelf-life/engine";
 import { randomUUID as uuid } from "crypto";
 import { toLocalDateString } from "../date";
+import { parseShoppingText } from "../quick-add/parse";
+import { resolveItem, nameVariants } from "../quick-add/resolve";
 
 export type InventoryRow = {
   batch: typeof schema.inventoryBatches.$inferSelect;
@@ -85,7 +87,8 @@ export type BatchInput = {
 };
 
 export function createBatch(householdId: string, input: BatchInput) {
-  const location = db.select().from(schema.locations).where(eq(schema.locations.id, input.locationId)).get();
+  const location = db.select().from(schema.locations).where(and(eq(schema.locations.householdId, householdId), eq(schema.locations.id, input.locationId))).get();
+  if (!location) throw new Error("Storage location not found");
   const ingredientId = resolveIngredient(householdId, input.name, input.category, input.locationId, input.unit);
   const est = estimateForBatch({
     ingredientName: input.name, locationName: location?.name || "", state: input.state,
@@ -120,7 +123,8 @@ export function updateBatch(householdId: string, batchId: string, input: Partial
   const existing = getBatch(householdId, batchId);
   if (!existing) throw new Error("Not found");
   const locationId = input.locationId || existing.batch.locationId;
-  const location = db.select().from(schema.locations).where(eq(schema.locations.id, locationId)).get();
+  const location = db.select().from(schema.locations).where(and(eq(schema.locations.householdId, householdId), eq(schema.locations.id, locationId))).get();
+  if (!location) throw new Error("Storage location not found");
   const name = input.name ?? existing.ingredient.name;
   const state = input.state ?? existing.batch.state;
   const purchaseDate = input.purchaseDate !== undefined ? input.purchaseDate : existing.batch.purchaseDate;
@@ -149,11 +153,46 @@ export function updateBatch(householdId: string, batchId: string, input: Partial
     purchaseDate: purchaseDate || undefined, openedDate: openedDate || undefined, preparedDate: preparedDate || undefined,
     bestBeforeDate: bestBeforeDate || undefined, useByDate: useByDate || undefined,
   });
-  // Safety estimates must never be extended by a move/state change. Quality estimates may update.
   let estimatedMaxDate = est.maxDate ?? null;
   let estimatedMinDate = est.minDate ?? null;
+  let estimateSource = est.source;
+  let estimateQualityOrSafety: string | null = est.qualityOrSafety ?? null;
+  let stateEventNote: string | null = null;
   const wasSafety = existing.batch.estimateQualityOrSafety === "safety";
-  if (wasSafety && existing.batch.estimatedMaxDate && estimatedMaxDate && estimatedMaxDate > existing.batch.estimatedMaxDate) {
+
+  if (stateChanged && state === "frozen") {
+    // Freezing pauses the clock: remember how many days were left, then use a
+    // freezer rule counted from today if one exists (otherwise "Frozen, clock paused").
+    const deadline = useByDate || existing.batch.estimatedMaxDate;
+    const remaining = daysLeftOn(deadline, todayISO);
+    const prevKind = useByDate ? "safety" : (existing.batch.estimateQualityOrSafety ?? "");
+    stateEventNote = remaining !== undefined ? `remainingDays=${remaining};kind=${prevKind}` : null;
+    const frozenEst = estimateForBatch({ ingredientName: name, locationName: location?.name || "", state, purchaseDate: todayISO });
+    estimatedMaxDate = frozenEst.maxDate ?? null;
+    estimatedMinDate = frozenEst.minDate ?? null;
+    estimateSource = frozenEst.source;
+    estimateQualityOrSafety = frozenEst.qualityOrSafety ?? null;
+  } else if (stateChanged && state === "thawed") {
+    // Resume the clock from when it was frozen; never restart it from scratch.
+    const lastFrozen = db.select().from(schema.batchEvents)
+      .where(and(eq(schema.batchEvents.batchId, batchId), eq(schema.batchEvents.eventType, "frozen")))
+      .orderBy(desc(schema.batchEvents.createdAt)).get();
+    const m = lastFrozen?.note?.match(/remainingDays=(\d+)(?:;kind=(\w*))?/);
+    const remaining = m ? Number(m[1]) : undefined;
+    const kind = m?.[2] === "safety" ? "safety" : m?.[2] === "quality" ? "quality" : undefined;
+    const t = thawedEstimate(remaining, kind, todayISO);
+    estimatedMaxDate = t.maxDate ?? null;
+    estimatedMinDate = null;
+    estimateSource = t.source;
+    estimateQualityOrSafety = t.qualityOrSafety ?? null;
+  } else if (!stateChanged && (state === "frozen" || state === "thawed")) {
+    // Ordinary edits (quantity, notes...) keep the freeze/thaw estimate.
+    estimatedMaxDate = existing.batch.estimatedMaxDate;
+    estimatedMinDate = existing.batch.estimatedMinDate;
+    estimateSource = existing.batch.estimateSource ?? est.source;
+    estimateQualityOrSafety = existing.batch.estimateQualityOrSafety;
+  } else if (wasSafety && existing.batch.estimatedMaxDate && estimatedMaxDate && estimatedMaxDate > existing.batch.estimatedMaxDate) {
+    // Safety estimates must never be extended by a move/state change. Quality estimates may update.
     estimatedMaxDate = existing.batch.estimatedMaxDate;
     estimatedMinDate = existing.batch.estimatedMinDate;
   }
@@ -167,7 +206,7 @@ export function updateBatch(householdId: string, batchId: string, input: Partial
     purchaseDate: purchaseDate || null, openedDate: openedDate || null, preparedDate: preparedDate || null,
     bestBeforeDate: bestBeforeDate || null, useByDate: useByDate || null,
     estimatedMinDate, estimatedMaxDate,
-    estimateSource: est.source, estimateQualityOrSafety: est.qualityOrSafety ?? null,
+    estimateSource, estimateQualityOrSafety,
     notes: input.notes !== undefined ? (input.notes || null) : existing.batch.notes,
     price: input.price !== undefined ? (input.price ?? null) : existing.batch.price,
     supermarket: input.supermarket !== undefined ? (input.supermarket || null) : existing.batch.supermarket,
@@ -179,7 +218,7 @@ export function updateBatch(householdId: string, batchId: string, input: Partial
     db.insert(schema.batchEvents).values({ id: uuid(), batchId, householdId, eventType: "moved", fromLocationId: existing.batch.locationId, toLocationId: input.locationId, createdAt: now }).run();
   }
   if (input.state && input.state !== existing.batch.state) {
-    db.insert(schema.batchEvents).values({ id: uuid(), batchId, householdId, eventType: input.state === "opened" ? "opened" : input.state === "cooked" ? "cooked" : input.state === "frozen" ? "frozen" : input.state === "thawed" ? "thawed" : "edited", fromState: existing.batch.state, toState: input.state, createdAt: now }).run();
+    db.insert(schema.batchEvents).values({ id: uuid(), batchId, householdId, eventType: input.state === "opened" ? "opened" : input.state === "cooked" ? "cooked" : input.state === "frozen" ? "frozen" : input.state === "thawed" ? "thawed" : "edited", fromState: existing.batch.state, toState: input.state, note: stateEventNote, createdAt: now }).run();
   }
   if (input.stockLevel && input.stockLevel !== existing.batch.stockLevel) {
     db.insert(schema.batchEvents).values({ id: uuid(), batchId, householdId, eventType: "status_changed", note: `${existing.batch.stockLevel} -> ${input.stockLevel}`, createdAt: now }).run();
@@ -258,16 +297,31 @@ export function getDashboardData(householdId: string) {
   const recent = [...enriched].sort((a,b)=> (b.batch.createdAt > a.batch.createdAt ? 1 : -1)).slice(0,6);
   const grocery = getGrocerySummary(householdId);
   const reminders = getReminderSummary(householdId);
-  const groceryItems = listGroceryItems(householdId, grocery.list.id).filter((i) => !i.checked).slice(0, 3);
-  const recipes = listRecipes(householdId).slice(0, 2).map((r) => {
-    const recipe = getRecipe(householdId, r.id);
-    const ings = recipe?.ingredients ?? [];
-    const invNames = new Set(enriched.map((e) => e.ingredient.name.trim().toLowerCase()));
-    const missing = ings.filter((i) => !invNames.has(i.name.trim().toLowerCase())).length;
-    return { id: r.id, name: r.title, image: null as string | null, missing, total: ings.length };
-  });
+  // Grocery preview: what is on the list, with the stock level of the matching
+  // inventory item (Empty / Running low) when we know it.
+  const stockByName = new Map<string, string>();
+  for (const e of enriched) {
+    const key = normalizeName(e.ingredient.name);
+    const prev = stockByName.get(key);
+    // keep the "most stocked" batch: if any batch is full, the item is not low
+    const rank = (s?: string) => ["empty", "low", "half", "full"].indexOf(s ?? "");
+    if (!prev || rank(e.batch.stockLevel) > rank(prev)) stockByName.set(key, e.batch.stockLevel);
+  }
+  const openItems = listGroceryItems(householdId, grocery.list.id).filter((i) => !i.checked);
+  const groceryItems = openItems.slice(0, 5).map((i) => ({
+    id: i.id, name: i.name, quantity: i.quantity, unit: i.unit,
+    stockLevel: stockByName.get(normalizeName(i.name)) ?? null,
+  }));
+  // When the list is empty, suggest the low/empty items so the card is still useful.
+  const grocerySuggestions = openItems.length > 0 ? [] : getGrocerySuggestions(householdId, grocery.list.id).slice(0, 5);
 
-  return { enriched, totalsByLocation, lowOrEmpty, expiring, recent, totalCount: enriched.length, locations, grocery, reminders, groceryItems, recipes };
+  // "What can I cook today?": the best two matches, fewest missing ingredients first.
+  const recipes = getRecipeMatches(householdId)
+    .sort((a, b) => a.missingCount - b.missingCount || Number(b.usesExpiring) - Number(a.usesExpiring) || b.matchScore - a.matchScore)
+    .slice(0, 2)
+    .map((r) => ({ id: r.id, name: r.title, missing: r.missingCount, missingNames: r.missing, usesExpiring: r.usesExpiring }));
+
+  return { enriched, totalsByLocation, lowOrEmpty, expiring, recent, totalCount: enriched.length, locations, grocery, reminders, groceryItems, grocerySuggestions, recipes };
 }
 
 // ---------------------------------------------------------------------------
@@ -839,39 +893,86 @@ export function importHouseholdData(householdId: string, payload: { data?: Recor
   const d = payload?.data;
   if (!d || typeof d !== "object") throw new Error("Invalid export file");
   const get = <T>(k: string) => (Array.isArray(d[k]) ? (d[k] as T[]) : []);
-
-  // clear dependent data first (children before parents)
   const recipeIds = db.select({ id: schema.recipes.id }).from(schema.recipes).where(eq(schema.recipes.householdId, householdId)).all().map((r) => r.id);
-  for (const rid of recipeIds) db.delete(schema.recipeIngredients).where(eq(schema.recipeIngredients.recipeId, rid)).run();
-  db.delete(schema.batchEvents).where(eq(schema.batchEvents.householdId, householdId)).run();
-  db.delete(schema.inventoryTransactions).where(eq(schema.inventoryTransactions.householdId, householdId)).run();
-  db.delete(schema.groceryItems).where(eq(schema.groceryItems.householdId, householdId)).run();
-  db.delete(schema.purchases).where(eq(schema.purchases.householdId, householdId)).run();
-  db.delete(schema.reminders).where(eq(schema.reminders.householdId, householdId)).run();
-  db.delete(schema.mealPlanItems).where(eq(schema.mealPlanItems.householdId, householdId)).run();
-  db.delete(schema.inventoryBatches).where(eq(schema.inventoryBatches.householdId, householdId)).run();
-  db.delete(schema.recipes).where(eq(schema.recipes.householdId, householdId)).run();
-  db.delete(schema.groceryLists).where(eq(schema.groceryLists.householdId, householdId)).run();
-  db.delete(schema.ingredients).where(eq(schema.ingredients.householdId, householdId)).run();
-  db.delete(schema.supermarkets).where(eq(schema.supermarkets.householdId, householdId)).run();
-  db.delete(schema.preferences).where(eq(schema.preferences.householdId, householdId)).run();
-  db.delete(schema.locations).where(eq(schema.locations.householdId, householdId)).run();
 
-  const insert = (table: Parameters<typeof db.insert>[0], rows: unknown[]) => { for (const r of rows) { try { db.insert(table).values({ ...(r as object), householdId } as never).run(); } catch { /* skip bad row */ } } };
-  insert(schema.locations, get("locations"));
-  insert(schema.ingredients, get("ingredients"));
-  insert(schema.supermarkets, get("supermarkets"));
-  insert(schema.groceryLists, get("groceryLists"));
-  insert(schema.groceryItems, get("groceryItems"));
-  insert(schema.inventoryBatches, get("inventoryBatches"));
-  insert(schema.batchEvents, get("batchEvents"));
-  insert(schema.inventoryTransactions, get("inventoryTransactions"));
-  insert(schema.purchases, get("purchases"));
-  insert(schema.reminders, get("reminders"));
-  insert(schema.preferences, get("preferences"));
-  insert(schema.recipes, get("recipes"));
-  for (const ri of get<Record<string, unknown>>("recipeIngredients")) {
-    try { db.insert(schema.recipeIngredients).values(ri as never).run(); } catch { /* skip */ }
-  }
-  insert(schema.mealPlanItems, get("mealPlanItems"));
+  // All-or-nothing: the whole replace runs in one SQLite transaction. If any row
+  // fails to insert, everything is rolled back and the existing data is kept.
+  db.transaction((tx) => {
+    for (const rid of recipeIds) tx.delete(schema.recipeIngredients).where(eq(schema.recipeIngredients.recipeId, rid)).run();
+    tx.delete(schema.batchEvents).where(eq(schema.batchEvents.householdId, householdId)).run();
+    tx.delete(schema.inventoryTransactions).where(eq(schema.inventoryTransactions.householdId, householdId)).run();
+    tx.delete(schema.groceryItems).where(eq(schema.groceryItems.householdId, householdId)).run();
+    tx.delete(schema.purchases).where(eq(schema.purchases.householdId, householdId)).run();
+    tx.delete(schema.reminders).where(eq(schema.reminders.householdId, householdId)).run();
+    tx.delete(schema.mealPlanItems).where(eq(schema.mealPlanItems.householdId, householdId)).run();
+    tx.delete(schema.inventoryBatches).where(eq(schema.inventoryBatches.householdId, householdId)).run();
+    tx.delete(schema.recipes).where(eq(schema.recipes.householdId, householdId)).run();
+    tx.delete(schema.groceryLists).where(eq(schema.groceryLists.householdId, householdId)).run();
+    tx.delete(schema.ingredients).where(eq(schema.ingredients.householdId, householdId)).run();
+    tx.delete(schema.supermarkets).where(eq(schema.supermarkets.householdId, householdId)).run();
+    tx.delete(schema.preferences).where(eq(schema.preferences.householdId, householdId)).run();
+    tx.delete(schema.locations).where(eq(schema.locations.householdId, householdId)).run();
+
+    const insert = (label: string, table: Parameters<typeof db.insert>[0], rows: unknown[], scoped = true) => {
+      rows.forEach((r, i) => {
+        try {
+          tx.insert(table).values((scoped ? { ...(r as object), householdId } : r) as never).run();
+        } catch (e) {
+          throw new Error(`Import failed at ${label} row ${i + 1}: ${e instanceof Error ? e.message : "invalid row"}. Nothing was changed.`);
+        }
+      });
+    };
+    insert("locations", schema.locations, get("locations"));
+    insert("ingredients", schema.ingredients, get("ingredients"));
+    insert("supermarkets", schema.supermarkets, get("supermarkets"));
+    insert("groceryLists", schema.groceryLists, get("groceryLists"));
+    insert("groceryItems", schema.groceryItems, get("groceryItems"));
+    insert("inventoryBatches", schema.inventoryBatches, get("inventoryBatches"));
+    insert("batchEvents", schema.batchEvents, get("batchEvents"));
+    insert("inventoryTransactions", schema.inventoryTransactions, get("inventoryTransactions"));
+    insert("purchases", schema.purchases, get("purchases"));
+    insert("reminders", schema.reminders, get("reminders"));
+    insert("preferences", schema.preferences, get("preferences"));
+    insert("recipes", schema.recipes, get("recipes"));
+    insert("recipeIngredients", schema.recipeIngredients, get("recipeIngredients"), false);
+    insert("mealPlanItems", schema.mealPlanItems, get("mealPlanItems"));
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Quick add: "what did you buy?" -> reviewed suggestions -> saved batches
+// ---------------------------------------------------------------------------
+
+export function previewQuickAdd(householdId: string, text: string, purchaseDate = toLocalDateString()) {
+  const items = parseShoppingText(text);
+  const catalog = listIngredients(householdId);
+  const locations = listLocations(householdId);
+  return items.map((i) => resolveItem(i, catalog, locations, purchaseDate));
+}
+
+export type QuickAddItem = { name: string; category: string; locationId: string; state: string; quantity: number; unit: string; price?: number };
+
+/** Save all reviewed items at once. All-or-nothing; optionally ticks matching grocery-list items. */
+export function saveQuickAdd(householdId: string, items: QuickAddItem[], purchaseDate: string, tickGroceryList: boolean) {
+  const ids: string[] = [];
+  let ticked = 0;
+  db.transaction(() => {
+    for (const it of items) {
+      ids.push(createBatch(householdId, {
+        name: it.name, category: it.category, locationId: it.locationId, quantity: it.quantity, unit: it.unit,
+        stockLevel: "full", state: it.state, purchaseDate, price: it.price,
+      }));
+    }
+    if (tickGroceryList) {
+      const list = getActiveGroceryList(householdId);
+      const bought = new Set(items.flatMap((i) => nameVariants(i.name)));
+      for (const g of listGroceryItems(householdId, list.id)) {
+        if (!g.checked && nameVariants(g.name).some((v) => bought.has(v))) {
+          updateGroceryItem(householdId, g.id, { checked: true });
+          ticked++;
+        }
+      }
+    }
+  });
+  return { ids, ticked };
 }

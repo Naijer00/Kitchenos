@@ -214,6 +214,10 @@ export async function ensureSeed() {
     db.insert(schema.purchases).values({ id: uuid(), householdId, name: p.name, category: p.category, quantity: p.qty, unit: p.unit, price: p.price, supermarket: p.store, purchasedAt: p.date, isSample: true, createdAt: now() }).run();
   }
 
+  // A brand-new install also needs the stores, grocery list, preferences and
+  // sample recipes; previously these only appeared after the first restart.
+  ensurePhase2Defaults(householdId);
+  ensurePhase3Defaults(householdId);
   return householdId;
 }
 

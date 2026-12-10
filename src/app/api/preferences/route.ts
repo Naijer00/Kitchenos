@@ -1,17 +1,18 @@
 import { NextResponse } from "next/server";
 import { ensureReady, getHouseholdId, listPreferences, setPreference } from "@/lib/db/queries";
+import { route, readJson } from "@/lib/api";
+import { preferenceSchema } from "@/lib/validation";
 
-export async function GET() {
+export const GET = route(async () => {
   await ensureReady();
   const hid = getHouseholdId();
   return NextResponse.json(listPreferences(hid));
-}
+});
 
-export async function PATCH(req: Request) {
+export const PATCH = route(async (req: Request) => {
   await ensureReady();
   const hid = getHouseholdId();
-  const body = await req.json();
-  if (!body.key) return NextResponse.json({ error: "Key required" }, { status: 400 });
+  const body = await readJson(req, preferenceSchema);
   setPreference(hid, body.key, String(body.value));
   return NextResponse.json({ ok: true });
-}
+});

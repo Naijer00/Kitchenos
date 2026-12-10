@@ -1,20 +1,21 @@
 import { NextResponse } from "next/server";
 import { ensureReady, getHouseholdId, getGroceryItem, createBatch, updateGroceryItem } from "@/lib/db/queries";
 import { toLocalDateString } from "@/lib/date";
+import { route, readJson, notFound } from "@/lib/api";
+import { groceryToInventorySchema } from "@/lib/validation";
 
 type Ctx = { params: Promise<{ id: string }> };
 
-export async function POST(req: Request, ctx: Ctx) {
+export const POST = route(async (req: Request, ctx: Ctx) => {
   await ensureReady();
   const { id } = await ctx.params;
   const hid = getHouseholdId();
   const item = getGroceryItem(hid, id);
-  if (!item) return NextResponse.json({ error: "Item not found" }, { status: 404 });
-  const body = await req.json();
-  if (!body.locationId) return NextResponse.json({ error: "Location required" }, { status: 400 });
+  if (!item) throw notFound("Item not found");
+  const body = await readJson(req, groceryToInventorySchema);
 
-  const quantity = Number(body.quantity ?? item.quantity) || item.quantity;
-  const price = body.price !== undefined && body.price !== null && body.price !== "" ? Number(body.price) : (item.actualPrice ?? item.estimatedPrice ?? undefined);
+  const quantity = body.quantity || item.quantity;
+  const price = body.price ?? item.actualPrice ?? item.estimatedPrice ?? undefined;
   const purchaseDate = body.purchaseDate || toLocalDateString();
 
   const batchId = createBatch(hid, {
@@ -33,4 +34,4 @@ export async function POST(req: Request, ctx: Ctx) {
 
   updateGroceryItem(hid, id, { checked: true, actualPrice: price ?? item.actualPrice ?? null });
   return NextResponse.json({ ok: true, batchId });
-}
+});
