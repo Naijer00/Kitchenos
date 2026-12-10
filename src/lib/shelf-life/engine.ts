@@ -93,7 +93,13 @@ export function computeFreshness(batch: BatchLike & { estimatedMaxDate?: string 
   const t = new Date(fmt(today));
   const parse = (v?: string | null) => { if (!v) return null; const d = parseISO(v); return isValid(d) ? d : null; };
 
-  const useBy = parse(batch.useByDate);
+  const state = norm(batch.state || "");
+  const estMaxEarly = parse(batch.estimatedMaxDate);
+  if (state === "frozen" && !estMaxEarly) {
+    return { status: "gray", label: "Frozen (clock paused)", kind: "estimate" };
+  }
+
+  const useBy = state === "frozen" || (state === "thawed" && estMaxEarly) ? null : parse(batch.useByDate);
   if (useBy) {
     const daysLeft = differenceInCalendarDays(useBy, t);
     if (daysLeft < 0) return { status: "red", label: "Use-by passed", daysLeft, kind: "use-by", qualityOrSafety: "safety" };
@@ -130,4 +136,40 @@ export function daysSince(dateStr?: string | null, today = new Date()): number |
   const d = parseISO(dateStr);
   if (!isValid(d)) return undefined;
   return differenceInCalendarDays(new Date(fmt(today)), d);
+}
+
+// ---------------------------------------------------------------------------
+// Freezing and thawing
+// Freezing pauses the fridge clock (USDA: frozen food at -18°C stays safe; only
+// quality declines). We record how many days were left when the item was
+// frozen and resume from there on thawing, never from the original purchase.
+// ---------------------------------------------------------------------------
+
+/** Whole days left until `deadline` counted from `onDate` (0 if already passed). */
+export function daysLeftOn(deadline: string | null | undefined, onDate: string): number | undefined {
+  if (!deadline) return undefined;
+  const d = parseISO(deadline);
+  const on = parseISO(onDate);
+  if (!isValid(d) || !isValid(on)) return undefined;
+  return Math.max(0, differenceInCalendarDays(d, on));
+}
+
+/** USDA: food thawed in the fridge should be used within 1–2 days when the limit is about safety. */
+export const THAWED_SAFETY_MAX_DAYS = 2;
+
+/**
+ * Estimate for a batch that was just thawed in the fridge.
+ * `remainingAtFreeze` is how many days were left on its deadline when it was frozen.
+ * Unknown history stays unknown; a safety deadline is never longer than 2 days after thawing.
+ */
+export function thawedEstimate(remainingAtFreeze: number | undefined, qualityOrSafety: "quality" | "safety" | undefined, thawDate: string): Estimate {
+  if (remainingAtFreeze === undefined) return { source: "unknown", label: "Thawed; no deadline was known before freezing" };
+  const days = qualityOrSafety === "safety" ? Math.min(remainingAtFreeze, THAWED_SAFETY_MAX_DAYS) : remainingAtFreeze;
+  const start = parseISO(thawDate);
+  return {
+    maxDate: fmt(addDays(start, days)),
+    source: "thawed",
+    qualityOrSafety,
+    label: `${days} day${days === 1 ? "" : "s"} after thawing (${qualityOrSafety ?? "quality"}; clock paused while frozen)`,
+  };
 }

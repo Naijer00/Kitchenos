@@ -1,9 +1,11 @@
 import { db, schema } from "./index";
 import { eq, and, desc, asc, sql, isNull, inArray, gte, lte } from "drizzle-orm";
 import { ensureSeed } from "./seed";
-import { estimateForBatch, computeFreshness, daysSince } from "../shelf-life/engine";
+import { estimateForBatch, computeFreshness, daysSince, daysLeftOn, thawedEstimate } from "../shelf-life/engine";
 import { randomUUID as uuid } from "crypto";
 import { toLocalDateString } from "../date";
+import { parseShoppingText } from "../quick-add/parse";
+import { resolveItem, nameVariants } from "../quick-add/resolve";
 
 export type InventoryRow = {
   batch: typeof schema.inventoryBatches.$inferSelect;
@@ -151,11 +153,46 @@ export function updateBatch(householdId: string, batchId: string, input: Partial
     purchaseDate: purchaseDate || undefined, openedDate: openedDate || undefined, preparedDate: preparedDate || undefined,
     bestBeforeDate: bestBeforeDate || undefined, useByDate: useByDate || undefined,
   });
-  // Safety estimates must never be extended by a move/state change. Quality estimates may update.
   let estimatedMaxDate = est.maxDate ?? null;
   let estimatedMinDate = est.minDate ?? null;
+  let estimateSource = est.source;
+  let estimateQualityOrSafety: string | null = est.qualityOrSafety ?? null;
+  let stateEventNote: string | null = null;
   const wasSafety = existing.batch.estimateQualityOrSafety === "safety";
-  if (wasSafety && existing.batch.estimatedMaxDate && estimatedMaxDate && estimatedMaxDate > existing.batch.estimatedMaxDate) {
+
+  if (stateChanged && state === "frozen") {
+    // Freezing pauses the clock: remember how many days were left, then use a
+    // freezer rule counted from today if one exists (otherwise "Frozen, clock paused").
+    const deadline = useByDate || existing.batch.estimatedMaxDate;
+    const remaining = daysLeftOn(deadline, todayISO);
+    const prevKind = useByDate ? "safety" : (existing.batch.estimateQualityOrSafety ?? "");
+    stateEventNote = remaining !== undefined ? `remainingDays=${remaining};kind=${prevKind}` : null;
+    const frozenEst = estimateForBatch({ ingredientName: name, locationName: location?.name || "", state, purchaseDate: todayISO });
+    estimatedMaxDate = frozenEst.maxDate ?? null;
+    estimatedMinDate = frozenEst.minDate ?? null;
+    estimateSource = frozenEst.source;
+    estimateQualityOrSafety = frozenEst.qualityOrSafety ?? null;
+  } else if (stateChanged && state === "thawed") {
+    // Resume the clock from when it was frozen; never restart it from scratch.
+    const lastFrozen = db.select().from(schema.batchEvents)
+      .where(and(eq(schema.batchEvents.batchId, batchId), eq(schema.batchEvents.eventType, "frozen")))
+      .orderBy(desc(schema.batchEvents.createdAt)).get();
+    const m = lastFrozen?.note?.match(/remainingDays=(\d+)(?:;kind=(\w*))?/);
+    const remaining = m ? Number(m[1]) : undefined;
+    const kind = m?.[2] === "safety" ? "safety" : m?.[2] === "quality" ? "quality" : undefined;
+    const t = thawedEstimate(remaining, kind, todayISO);
+    estimatedMaxDate = t.maxDate ?? null;
+    estimatedMinDate = null;
+    estimateSource = t.source;
+    estimateQualityOrSafety = t.qualityOrSafety ?? null;
+  } else if (!stateChanged && (state === "frozen" || state === "thawed")) {
+    // Ordinary edits (quantity, notes...) keep the freeze/thaw estimate.
+    estimatedMaxDate = existing.batch.estimatedMaxDate;
+    estimatedMinDate = existing.batch.estimatedMinDate;
+    estimateSource = existing.batch.estimateSource ?? est.source;
+    estimateQualityOrSafety = existing.batch.estimateQualityOrSafety;
+  } else if (wasSafety && existing.batch.estimatedMaxDate && estimatedMaxDate && estimatedMaxDate > existing.batch.estimatedMaxDate) {
+    // Safety estimates must never be extended by a move/state change. Quality estimates may update.
     estimatedMaxDate = existing.batch.estimatedMaxDate;
     estimatedMinDate = existing.batch.estimatedMinDate;
   }
@@ -169,7 +206,7 @@ export function updateBatch(householdId: string, batchId: string, input: Partial
     purchaseDate: purchaseDate || null, openedDate: openedDate || null, preparedDate: preparedDate || null,
     bestBeforeDate: bestBeforeDate || null, useByDate: useByDate || null,
     estimatedMinDate, estimatedMaxDate,
-    estimateSource: est.source, estimateQualityOrSafety: est.qualityOrSafety ?? null,
+    estimateSource, estimateQualityOrSafety,
     notes: input.notes !== undefined ? (input.notes || null) : existing.batch.notes,
     price: input.price !== undefined ? (input.price ?? null) : existing.batch.price,
     supermarket: input.supermarket !== undefined ? (input.supermarket || null) : existing.batch.supermarket,
@@ -181,7 +218,7 @@ export function updateBatch(householdId: string, batchId: string, input: Partial
     db.insert(schema.batchEvents).values({ id: uuid(), batchId, householdId, eventType: "moved", fromLocationId: existing.batch.locationId, toLocationId: input.locationId, createdAt: now }).run();
   }
   if (input.state && input.state !== existing.batch.state) {
-    db.insert(schema.batchEvents).values({ id: uuid(), batchId, householdId, eventType: input.state === "opened" ? "opened" : input.state === "cooked" ? "cooked" : input.state === "frozen" ? "frozen" : input.state === "thawed" ? "thawed" : "edited", fromState: existing.batch.state, toState: input.state, createdAt: now }).run();
+    db.insert(schema.batchEvents).values({ id: uuid(), batchId, householdId, eventType: input.state === "opened" ? "opened" : input.state === "cooked" ? "cooked" : input.state === "frozen" ? "frozen" : input.state === "thawed" ? "thawed" : "edited", fromState: existing.batch.state, toState: input.state, note: stateEventNote, createdAt: now }).run();
   }
   if (input.stockLevel && input.stockLevel !== existing.batch.stockLevel) {
     db.insert(schema.batchEvents).values({ id: uuid(), batchId, householdId, eventType: "status_changed", note: `${existing.batch.stockLevel} -> ${input.stockLevel}`, createdAt: now }).run();
@@ -900,4 +937,42 @@ export function importHouseholdData(householdId: string, payload: { data?: Recor
     insert("recipeIngredients", schema.recipeIngredients, get("recipeIngredients"), false);
     insert("mealPlanItems", schema.mealPlanItems, get("mealPlanItems"));
   });
+}
+
+// ---------------------------------------------------------------------------
+// Quick add: "what did you buy?" -> reviewed suggestions -> saved batches
+// ---------------------------------------------------------------------------
+
+export function previewQuickAdd(householdId: string, text: string, purchaseDate = toLocalDateString()) {
+  const items = parseShoppingText(text);
+  const catalog = listIngredients(householdId);
+  const locations = listLocations(householdId);
+  return items.map((i) => resolveItem(i, catalog, locations, purchaseDate));
+}
+
+export type QuickAddItem = { name: string; category: string; locationId: string; state: string; quantity: number; unit: string; price?: number };
+
+/** Save all reviewed items at once. All-or-nothing; optionally ticks matching grocery-list items. */
+export function saveQuickAdd(householdId: string, items: QuickAddItem[], purchaseDate: string, tickGroceryList: boolean) {
+  const ids: string[] = [];
+  let ticked = 0;
+  db.transaction(() => {
+    for (const it of items) {
+      ids.push(createBatch(householdId, {
+        name: it.name, category: it.category, locationId: it.locationId, quantity: it.quantity, unit: it.unit,
+        stockLevel: "full", state: it.state, purchaseDate, price: it.price,
+      }));
+    }
+    if (tickGroceryList) {
+      const list = getActiveGroceryList(householdId);
+      const bought = new Set(items.flatMap((i) => nameVariants(i.name)));
+      for (const g of listGroceryItems(householdId, list.id)) {
+        if (!g.checked && nameVariants(g.name).some((v) => bought.has(v))) {
+          updateGroceryItem(householdId, g.id, { checked: true });
+          ticked++;
+        }
+      }
+    }
+  });
+  return { ids, ticked };
 }

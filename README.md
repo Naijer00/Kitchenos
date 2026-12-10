@@ -23,6 +23,29 @@ Open `http://localhost:3000`.
 - Basic PWA shell (manifest + service worker) for local install/offline shell
 - Optional local PIN gate via `KITCHENOS_PIN`
 
+## Quick add ("Add what I bought")
+
+Open **Add what I bought** on the dashboard (or `/add`), then type or dictate
+something like "oat milk, a dozen eggs, 2 bags of spinach and some bananas".
+The app splits it into items and fills in quantity, category, storage place,
+purchase date and the shelf-life estimate. You check the list and save it with
+one tap. Matching grocery-list items are ticked off.
+
+This runs entirely in the app with no AI model. The parser is in
+`src/lib/quick-add/` and has unit tests. A local model (Ollama on the home
+server) can be added later for messier sentences: it would only need to return
+the same `ParsedItem[]` shape that `parseShoppingText` returns.
+
+The **Speak** button uses the browser's speech recognition. In Chrome and
+Safari this usually sends the audio to Google or Apple to turn it into text.
+Typing, or the dictation key on a phone keyboard, works too.
+
+## Tests
+
+```bash
+pnpm test
+```
+
 ## Optional PIN
 
 ```bash

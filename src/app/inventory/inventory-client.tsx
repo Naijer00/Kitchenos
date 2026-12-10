@@ -1,7 +1,8 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
-import { Plus, Search, X, Pencil, Trash2, UtensilsCrossed } from "lucide-react";
+import Link from "next/link";
+import { Plus, Search, X, Pencil, Trash2, UtensilsCrossed, Mic } from "lucide-react";
 import { CATEGORIES, STOCK_LEVELS, STATES, UNITS } from "@/lib/types";
 import { FreshnessPill } from "@/components/freshness-pill";
 import { StockBadge } from "@/components/stock-badge";
@@ -160,6 +161,7 @@ export function InventoryClient({ locations }: { locations: Location[] }) {
         </div>
         <div className="flex flex-wrap gap-2">
           <button onClick={openLeftovers} className="btn"><UtensilsCrossed size={16}/>Add leftovers</button>
+          <Link href="/add" className="btn"><Mic size={16}/>Add what I bought</Link>
           <button onClick={openAdd} className="btn btn-primary"><Plus size={16}/>Add ingredient</button>
         </div>
       </div>

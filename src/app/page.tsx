@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { ensureReady, getHouseholdId, getDashboardData } from "@/lib/db/queries";
-import { Refrigerator, Archive, Snowflake, Clock, ArrowRight, Soup, Salad, EggFried, Banana, Wheat, CookingPot, Sandwich, Croissant, Carrot, Pizza, type LucideIcon } from "lucide-react";
+import { Mic, Refrigerator, Archive, Snowflake, Clock, ArrowRight, Soup, Salad, EggFried, Banana, Wheat, CookingPot, Sandwich, Croissant, Carrot, Pizza, type LucideIcon } from "lucide-react";
 
 export const dynamic = "force-dynamic";
 
@@ -60,7 +60,10 @@ export default async function DashboardPage() {
   return (
     <div className="space-y-9">
       <section>
-        <h1 className="text-[30px] md:text-[40px] font-semibold tracking-[-0.02em] leading-tight text-[var(--fg)] mb-5">Your kitchen at a glance</h1>
+        <div className="flex flex-wrap items-end justify-between gap-3 mb-5">
+          <h1 className="text-[30px] md:text-[40px] font-semibold tracking-[-0.02em] leading-tight text-[var(--fg)]">Your kitchen at a glance</h1>
+          <Link href="/add" className="btn btn-primary min-h-[48px] px-5 text-[15px]"><Mic size={18} /> Add what I bought</Link>
+        </div>
         <div className="grid grid-cols-2 2xl:grid-cols-4 gap-3 sm:gap-4">
           {TILES.map((t) => {
             const Icon = t.icon;

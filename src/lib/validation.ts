@@ -149,3 +149,19 @@ export const importSchema = z.object({
   }),
 });
 
+
+export const quickAddParseSchema = z.object({ text: z.string().trim().min(1, "Say or type what you bought").max(5000) });
+
+export const quickAddSaveSchema = z.object({
+  purchaseDate: z.string().regex(isoDate, "must be a date (YYYY-MM-DD)"),
+  tickGroceryList: z.boolean().default(true),
+  items: z.array(z.object({
+    name,
+    category: shortText.default("other"),
+    locationId: id,
+    state: z.enum(STATES).default("unopened"),
+    quantity: quantity.default(1),
+    unit: shortText.default("pcs"),
+    price: price.optional(),
+  })).min(1, "Nothing to add").max(100),
+});
